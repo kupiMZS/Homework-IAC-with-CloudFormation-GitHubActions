@@ -1,349 +1,341 @@
-# bongoDev Homework: Automate AWS Infrastructure as Code with GitHub Actions
+# bongoDev Homework Report
+## Automated AWS Infrastructure with GitHub Actions and CloudFormation
 
-> **Purpose of this lab - read this first**
->
-> In the previous CloudFormation lab, you uploaded a YAML file manually to create a new **Ubuntu 24.04 LTS EC2 instance running Nginx**. The goal of this homework is to **remove the manual CloudFormation deployment step**.
->
-> You will put your infrastructure code in a GitHub repository, configure a **GitHub Actions CI/CD workflow**, and securely connect GitHub to AWS using **OpenID Connect (OIDC)**. From then on, when you push a relevant change to the `main` branch, GitHub Actions will **validate the CloudFormation template and automatically create or update your AWS stack**.
->
-> This exercise teaches a real DevOps practice: **Git as the source of truth for infrastructure, automated deployments, repeatable environments, and short-lived cloud credentials**. GitHub Actions runs the pipeline; CloudFormation provisions the resources; Ubuntu installs and runs Nginx.
+**Project:** Infrastructure as Code (IaC) using GitHub Actions and AWS CloudFormation  
+**GitHub repository:** [kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions](https://github.com/kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions)  
+**Branch:** `main`  
+**AWS Region:** `ap-south-1` — Asia Pacific (Mumbai)  
+**CloudFormation stack:** `bongodev-github-iac-dev`  
+**Environment:** `dev`  
+**Date:** November 2026
 
-**Assignment type:** Individual student homework  
-**Estimated duration:** 45–75 minutes (first-time IAM/OIDC setup can take longer)  
-**Level:** Beginner–intermediate DevOps  
-**AWS environment:** Your own *sandbox/learning* account (not an employer production account)
-
-> ⚠️ **COST AND SECURITY WARNING:** This homework creates real AWS billable resources (EC2 instance, EBS storage, public IPv4 address, etc.). Follow **Step 11 - Cleanup** after taking screenshots. The Nginx demo uses **HTTP port 80** so it is **not production-ready**. Do not store AWS access keys in GitHub or commit credentials to the repository.
+> **Viewing the report:** Keep this Markdown file in the project's root folder and the screenshots in `screenshots/`. GitHub renders the Mermaid diagrams below directly. The 13 screenshots have been reviewed. The tag-verification and cleanup screenshots remain recommended before final submission.
 
 ---
 
-## 1. What you will achieve
+## 1. Project objective
 
-By the end of this homework, you will be able to:
+In my previous lab, I deployed a CloudFormation template myself. In this homework, I learned to deploy infrastructure **automatically when I push code to GitHub**.
 
-1. Explain why **GitHub Actions + CloudFormation** is useful for IaC.
-2. Create a GitHub repository and version-control your CloudFormation YAML.
-3. Establish secure **GitHub → AWS** access with IAM + OIDC, not permanent access keys.
-4. Configure a GitHub Actions workflow that automatically runs on a push to `main`.
-5. Provision an Ubuntu EC2 instance, VPC, subnet, routing, security group and Nginx site **without using Launch Instance in the EC2 console**.
-6. Make a safe infrastructure change, push it, and observe an **update to the same stack**.
-7. Provide proof of your automation and clean up the AWS resources.
+The work has two tests:
 
-### Architecture
+1. **First deployment:** GitHub Actions authenticates to AWS with OIDC, validates `cloudformation.yaml`, and creates a VPC, EC2 instance, and Nginx website.
+2. **Second deployment:** I change only the EC2 `Course` tag, push again, and GitHub Actions updates the **same CloudFormation stack**.
 
-```text
-Your computer / VS Code
-        |
-        | git add -> git commit -> git push origin main
-        v
-GitHub repository (cloudformation.yaml + .github/workflows/deploy.yml)
-        |
-        | push triggers workflow
-        v
-GitHub Actions runner (ubuntu-latest)
-        |  checkout repository
-        |  assume IAM role through OIDC (short-lived credentials)
-        |  aws cloudformation validate-template
-        |  aws cloudformation deploy
-        v
-AWS CloudFormation stack: bongodev-github-iac-dev
-        |
-        +--> VPC + public subnet + IGW + route table
-        +--> Security group (HTTP/80 only; no inbound SSH)
-        +--> Ubuntu 24.04 EC2 (t3.micro)
-                   |
-                   | EC2 User Data: apt-get install nginx
-                   v
-             Nginx web page: Hello from bongoDev!
+The important idea is: **Git stores the infrastructure instructions; GitHub Actions runs the automation; AWS CloudFormation creates or updates the actual cloud resources.**
+
+---
+
+## 2. Architecture and workflow diagrams
+
+### Diagram A — From Git push to a working website
+
+The main deployment moves from the local Ubuntu computer to GitHub, through temporary AWS authentication, and finally into the AWS infrastructure. Colors separate the parts of the system; the boxes are kept short so the diagram remains readable on GitHub.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "16px", "lineColor": "#475569", "background": "#ffffff"}, "flowchart": {"curve": "basis", "nodeSpacing": 34, "rankSpacing": 54, "htmlLabels": true}}}%%
+flowchart TB
+
+    subgraph LOCAL["01  |  LOCAL DEVELOPMENT"]
+      direction LR
+      FILES["Edit infrastructure code<br/>cloudformation.yaml"] --> COMMIT["Save a Git commit<br/>git add + git commit"] --> PUSH["Push to GitHub<br/>git push origin main"]
+    end
+
+    subgraph GITHUB["02  |  GITHUB ACTIONS"]
+      direction LR
+      REPO["GitHub repository<br/>main branch"] --> WATCH["Workflow detects<br/>a watched-file change"] --> RUNNER["Ubuntu Actions runner<br/>checkout project files"]
+    end
+
+    subgraph AUTH["03  |  SECURE AWS AUTHENTICATION"]
+      direction LR
+      TOKEN["GitHub OIDC token<br/>Signed, short-lived identity"] --> PROVIDER["AWS IAM OIDC provider<br/>Trusts GitHub token issuer"] --> CHECK{"Trust policy matches<br/>audience, repo, branch?"} -->|Yes| STS["AWS STS assumes role<br/>Temporary AWS credentials"]
+      CHECK -->|No| DENY["Access denied<br/>Workflow stops"]
+      POLICY["Deployment IAM role<br/>CloudFormation + EC2 + SSM rights"] -.-> STS
+    end
+
+    subgraph CFN["04  |  CLOUDFORMATION DEPLOYMENT"]
+      direction LR
+      VALIDATE["Validate YAML template"] --> DEPLOY["Deploy named stack<br/>bongodev-github-iac-dev"] --> CREATE["First run<br/>CREATE_COMPLETE"]
+    end
+
+    subgraph AWS["05  |  AWS INFRASTRUCTURE"]
+      direction LR
+      NET["VPC + public subnet<br/>Internet Gateway + routes"] --> EC2["EC2 t3.micro<br/>Ubuntu 24.04 LTS"]
+      AMI["SSM Parameter Store<br/>Ubuntu AMI ID"] --> EC2
+      SG["Security group<br/>Inbound TCP port 80"] --> EC2
+      EC2 --> BOOT["EC2 UserData<br/>Install and start Nginx"] --> WEB["HTTP webpage<br/>Public IPv4 address"]
+    end
+
+    subgraph VERIFY["06  |  CHECK THE RESULT"]
+      direction LR
+      OUTPUTS["CloudFormation outputs<br/>WebsiteURL + instance ID"] --> BROWSER["Open website<br/>Hello from bongoDev!"] --> SHOTS["Save first-deployment<br/>screenshots"]
+    end
+
+    PUSH --> REPO
+    RUNNER --> TOKEN
+    STS --> VALIDATE
+    CREATE --> NET
+    CREATE --> AMI
+    CREATE --> SG
+    WEB --> BROWSER
+    CREATE --> OUTPUTS
+
+    classDef local fill:#123B73,color:#FFFFFF,stroke:#93C5FD,stroke-width:2px;
+    classDef github fill:#51228B,color:#FFFFFF,stroke:#C4B5FD,stroke-width:2px;
+    classDef auth fill:#8A3519,color:#FFFFFF,stroke:#FDBA74,stroke-width:2px;
+    classDef cloud fill:#17603A,color:#FFFFFF,stroke:#86EFAC,stroke-width:2px;
+    classDef resource fill:#14566B,color:#FFFFFF,stroke:#67E8F9,stroke-width:2px;
+    classDef success fill:#086A56,color:#FFFFFF,stroke:#6EE7B7,stroke-width:2px;
+    classDef decision fill:#FDE68A,color:#422006,stroke:#B45309,stroke-width:2px;
+    classDef fail fill:#991B36,color:#FFFFFF,stroke:#FDA4AF,stroke-width:2px;
+
+    class FILES,COMMIT,PUSH local;
+    class REPO,WATCH,RUNNER github;
+    class TOKEN,PROVIDER,STS,POLICY auth;
+    class CHECK decision;
+    class DENY fail;
+    class VALIDATE,DEPLOY,CREATE cloud;
+    class NET,AMI,SG,EC2,BOOT,WEB resource;
+    class OUTPUTS,BROWSER,SHOTS success;
+
+    style LOCAL fill:#EFF6FF,stroke:#60A5FA,stroke-width:2px,color:#172554
+    style GITHUB fill:#F5F3FF,stroke:#A78BFA,stroke-width:2px,color:#312E81
+    style AUTH fill:#FFF7ED,stroke:#FB923C,stroke-width:2px,color:#7C2D12
+    style CFN fill:#F0FDF4,stroke:#4ADE80,stroke-width:2px,color:#14532D
+    style AWS fill:#ECFEFF,stroke:#22D3EE,stroke-width:2px,color:#164E63
+    style VERIFY fill:#ECFDF5,stroke:#34D399,stroke-width:2px,color:#064E3B
+
+    linkStyle default stroke:#64748B,stroke-width:2px;
 ```
 
-**Important:** Pushing again does **not** necessarily create another instance. CloudFormation will create a stack if it does not exist and update the existing stack if it does. A harmless tag update usually preserves the existing instance. Some other changes can cause replacement.
+**Reading the diagram:** Follow the arrows from the top. The yellow diamond is a security decision: AWS only grants temporary credentials if the GitHub identity matches the IAM role's trust policy. No permanent AWS access keys are stored in GitHub.
+
+### Diagram B — Second push, update verification, and cleanup
+
+This second diagram is separate on purpose: showing the update loop inside Diagram A would create long crossing lines and make both diagrams harder to read.
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"fontFamily": "Arial, Helvetica, sans-serif", "fontSize": "16px", "lineColor": "#475569", "background": "#ffffff"}, "flowchart": {"curve": "basis", "nodeSpacing": 42, "rankSpacing": 58}}}%%
+flowchart TB
+    EDIT["Change only the EC2 Course tag<br/>bongoDev-DevOps-Homework-V2"]
+    PUSH["git add + commit + push<br/>to main branch"]
+    ACTIONS["GitHub Actions runs again<br/>using the existing OIDC role"]
+    CFN["CloudFormation compares the template<br/>with bongodev-github-iac-dev"]
+    DECIDE{"Does the stack<br/>already exist?"}
+    UPDATE["Yes: update the same stack<br/>UPDATE_COMPLETE"]
+    CREATE["No: create a new stack<br/>CREATE_COMPLETE"]
+    TAG["Verify EC2 Course tag<br/>and compare instance ID"]
+    EVIDENCE["Capture workflow, stack, EC2,<br/>and website screenshots"]
+    READY{"All evidence<br/>saved?"}
+    HOLD["Not yet: save the<br/>missing screenshots"]
+    DISABLE["Disable deploy.yml workflow<br/>Prevent accidental redeployment"]
+    DELETE["Delete only the homework stack<br/>in ap-south-1"]
+    CONFIRM["Verify EC2 termination<br/>and stack resource removal"]
+
+    EDIT --> PUSH --> ACTIONS --> CFN --> DECIDE
+    DECIDE -->|Yes, second push| UPDATE --> TAG --> EVIDENCE --> READY
+    DECIDE -->|No, first push| CREATE
+    READY -->|No| HOLD --> EVIDENCE
+    READY -->|Yes| DISABLE --> DELETE --> CONFIRM
+
+    classDef edit fill:#123B73,color:#FFFFFF,stroke:#93C5FD,stroke-width:2px;
+    classDef github fill:#51228B,color:#FFFFFF,stroke:#C4B5FD,stroke-width:2px;
+    classDef cloud fill:#17603A,color:#FFFFFF,stroke:#86EFAC,stroke-width:2px;
+    classDef verify fill:#14566B,color:#FFFFFF,stroke:#67E8F9,stroke-width:2px;
+    classDef caution fill:#FDE68A,color:#422006,stroke:#B45309,stroke-width:2px;
+    classDef cleanup fill:#881337,color:#FFFFFF,stroke:#FDA4AF,stroke-width:2px;
+
+    class EDIT,PUSH edit;
+    class ACTIONS github;
+    class CFN,UPDATE,CREATE cloud;
+    class TAG,EVIDENCE,HOLD verify;
+    class DECIDE,READY caution;
+    class DISABLE,DELETE,CONFIRM cleanup;
+    linkStyle default stroke:#64748B,stroke-width:2px;
+```
+
+**Why the two diagrams matter:** The first describes **how infrastructure is created**. The second shows **how the same infrastructure is updated and safely removed**. Together, they cover the complete assignment without overcrowding one picture.
 
 ---
 
-## 2. Files included in this ZIP
+## 3. Important terms in very simple language
+
+| Term | Meaning | In this assignment |
+|---|---|---|
+| **Git** | Tracks changes to files | Records YAML edits |
+| **GitHub** | Stores a Git project online | Hosts the project and workflow |
+| **Commit** | Saved version of the project | Records each deployment change |
+| **Push** | Uploads commits to GitHub | Starts the workflow when watched files change |
+| **GitHub Actions** | Runs automated tasks | Executes AWS CLI commands |
+| **CI/CD** | Automatic checking and delivery | Validates and deploys infrastructure |
+| **IaC** | Describing infrastructure as code | `cloudformation.yaml` |
+| **CloudFormation** | AWS infrastructure builder | Creates and updates stack resources |
+| **Stack** | Resources managed as a group | `bongodev-github-iac-dev` |
+| **IAM** | AWS access-control system | Manages who can deploy and with which permissions |
+| **IAM role** | An identity temporarily used by a service | GitHub Actions assumes it |
+| **Permissions policy** | Says **what actions are allowed** | Grants CloudFormation, EC2, and SSM permissions |
+| **Trust policy** | Says **who can assume a role** | Checks the GitHub repo, IDs and branch |
+| **OIDC** | Secure identity proof using a signed token | Avoids permanent AWS access keys in GitHub |
+| **AWS STS** | Issues temporary AWS credentials | Gives the workflow short-lived access |
+| **EC2** | Virtual computer in AWS | Runs Ubuntu and Nginx |
+| **AMI** | Image used to launch a virtual computer | Ubuntu 24.04 LTS image |
+| **SSM Parameter Store** | Stores configuration values | Provides the current Ubuntu AMI ID |
+| **VPC** | Private AWS network | Holds the lab networking resources |
+| **Subnet** | Smaller network inside a VPC | Contains the EC2 instance |
+| **Internet Gateway** | Connects the VPC to the internet | Allows internet access |
+| **Route table** | Network traffic directions | Routes internet traffic to the gateway |
+| **Security group** | Virtual firewall | Allows inbound HTTP port 80 |
+| **UserData** | EC2 startup instructions | Installs and starts Nginx |
+| **Nginx** | Web server | Serves the demonstration webpage |
+
+**Simple analogy:** GitHub is my notebook, GitHub Actions is the worker, OIDC is the security pass, CloudFormation is the builder, and EC2 is the computer that runs my website.
+
+---
+
+## 4. Project structure
 
 ```text
-task-IAC-with-CloudFormation/
-├── README.md                            <-- these step-by-step instructions
-├── cloudformation.yaml                  <-- Ubuntu + Nginx + networking IaC
+Homework-IAC-with-CloudFormation-GitHubActions/
 ├── .github/
 │   └── workflows/
-│       └── deploy.yml                   <-- automation workflow
+│       └── deploy.yml
+├── cloudformation.yaml
 ├── iam/
-│   ├── deployment-policy-lab.json       <-- classroom deployment permissions
-│   ├── trust-policy-new-repos-2026.json <-- use for new GitHub repositories
-│   └── trust-policy-legacy-repos.json   <-- fallback for older repositories
+│   ├── deployment-policy-lab.json
+│   ├── trust-policy-new-repos-2026.json
+│   └── trust-policy-legacy-repos.json
 ├── docs/
 │   └── student-submission-checklist.md
-└── .gitignore
+├── screenshots/
+├── .gitignore
+├── README.md
+└── BONGODEV_GITHUB_ACTIONS_CLOUDFORMATION_REPORT.md
 ```
 
-**Do not delete `.github/workflows/deploy.yml`.** The `.github` directory is hidden by some file managers. On macOS Finder, use **Command + Shift + .** to reveal hidden files. In a terminal, run `ls -la`.
-
-### What `cloudformation.yaml` creates
-
-| AWS resource | Purpose |
-|---|---|
-| `DemoVPC` | VPC `10.42.0.0/16` |
-| `PublicSubnet` | Public subnet `10.42.1.0/24` |
-| Internet gateway + route table | Internet access for installing and serving Nginx |
-| `WebSecurityGroup` | Public inbound TCP **80** for this training site |
-| `UbuntuNginxServer` | Ubuntu 24.04 LTS EC2 of type `t3.micro` |
-| EC2 `UserData` | Automatically runs Ubuntu `apt-get` and starts Nginx |
-| Stack outputs | `WebsiteURL`, `InstanceId`, `PublicIPAddress`, `VpcId` |
-
-The template uses Canonical's AWS public SSM parameter for a current Ubuntu 24.04 AMI (no region-specific AMI ID to copy). Versions can differ across deployments at different times; for a strictly reproducible production build you would pin the AMI and package versions.
+`cloudformation.yaml` defines **what to build**. `.github/workflows/deploy.yml` defines **when and how to build it**. The `iam/` files contain classroom IAM policy examples.
 
 ---
 
-## 3. Prerequisites and preparation
+## 5. Practical steps with screenshot evidence
 
-You need:
+### Step 1 — Create GitHub repository
 
-- A **GitHub account** (https://github.com/).
-- An **AWS account** with permission to create IAM identity providers, IAM roles and policies, CloudFormation stacks, EC2 and VPC resources. Ask your teacher/administrator if your account is restricted.
-- **Git** installed (`git --version`) and an editor such as VS Code.
-- A terminal (macOS Terminal, Linux shell or Windows Git Bash).
-- A GitHub authentication method for `git push` (e.g. GitHub CLI login or Git Credential Manager). **GitHub account passwords are not accepted for HTTPS git pushes.**
-- A learning/sandbox AWS account with a suitable EC2 service quota. Confirm you understand costs.
-
-For this assignment use:
-
-| Setting | Value |
-|---|---|
-| GitHub repository name | `bongodev-cloudformation-github-actions` |
-| Git branch | `main` |
-| AWS region | `us-west-2` (N. Virginia; choose another supported region if needed) |
-| IAM role name | `bongodev-github-iac-deploy-role` |
-| IAM policy name | `bongodev-github-iac-lab-policy` |
-| AWS CloudFormation stack | `bongodev-github-iac-dev` |
-| CloudFormation environment parameter | `dev` |
-
-You will replace placeholders such as `<AWS_ACCOUNT_ID>`, `<GITHUB_OWNER>`, `<OWNER_ID>` and `<REPO_ID>` with *your own* values. **Do not include literal `<` or `>` in the final AWS trust policy.**
-
-**Why set up IAM before the first push?** Your first push containing `deploy.yml` can automatically start a deployment. Setting up AWS access and GitHub variables first prevents avoidable failures.
-
----
-
-## 4. Step 1 - Create an EMPTY GitHub repository
-
-1. Sign in at https://github.com/new.
-2. Set **Repository name** to `bongodev-cloudformation-github-actions`.
-3. Choose **Public** for the easiest homework setup (the project contains no keys or secrets). You can use a private repository if you know how to authenticate GitHub CLI/API queries.
-4. **Do not** select *Add a README file*, *Add .gitignore* or *Choose a license*. Create an **empty** repository.
-5. Click **Create repository**.
-6. Record your repository's **owner name**, **repository name**, and full URL:
-
-   `https://github.com/<GITHUB_OWNER>/bongodev-cloudformation-github-actions`
-
-> A repository created today uses GitHub's newer **immutable OIDC subject** format. Do not blindly copy older tutorials using only `repo:OWNER/REPO:ref:refs/heads/main`.
-
----
-
-## 5. Step 2 - Find your GitHub owner ID and repository ID (important in 2026)
-
-**Why?** GitHub repositories created on or after **July 15, 2026** normally put the *numeric owner and repository IDs* into the OIDC subject claim. AWS IAM must trust the **exact** subject your workflow will present.
-
-For a **public repository**, open this URL in your browser (replace the names):
-
-```text
-https://api.github.com/repos/<GITHUB_OWNER>/bongodev-cloudformation-github-actions
-```
-
-You'll see JSON. Find:
-
-- Top-level `"id"` → this is **`REPO_ID`**.
-- Inside the `"owner"` object, find its `"id"` → this is **`OWNER_ID`**.
-- `"owner"."login"` → GitHub account or organization name (`GITHUB_OWNER`).
-- Top-level `"name"` → repository name (`REPO_NAME`).
-
-If you already use GitHub CLI, you can get the exact identity prefix for any accessible repository (including private repos):
+I authenticated with GitHub CLI, initialized Git, committed my files, and created a public repository.
 
 ```bash
-gh api repos/<GITHUB_OWNER>/bongodev-cloudformation-github-actions \
-  --jq '"\(.owner.login)@\(.owner.id)/\(.name)@\(.id)"'
-```
-
-For example, if your GitHub owner is `student123`, owner ID `112233` and repository ID `778899`, the complete subject is:
-
-```text
-repo:student123@112233/bongodev-cloudformation-github-actions@778899:ref:refs/heads/main
-```
-
-**Your actual numeric values will be different.** Make sure this matches `main` and not a different branch. The example IDs are fictitious.
-
-**Older GitHub repositories:** A repository created before July 15, 2026 *might* use the previous subject format without IDs. For those only, use `iam/trust-policy-legacy-repos.json`. New repositories should use `iam/trust-policy-new-repos-2026.json`.
-
----
-
-## 6. Step 3 - Add the GitHub OIDC identity provider in AWS IAM
-
-1. Sign in to https://console.aws.amazon.com/iam/.
-2. In the left navigation, choose **Identity providers**.
-3. Select **Add provider**.
-4. For **Provider type**, select **OpenID Connect**.
-5. For **Provider URL**, enter exactly:
-
-   `https://token.actions.githubusercontent.com`
-
-6. For **Audience**, enter exactly:
-
-   `sts.amazonaws.com`
-
-7. Add/create the provider. If an identical GitHub provider **already exists** in your account, use it; do not create a duplicate.
-
-**Explain it:** AWS will accept a GitHub-issued OIDC token that meets the IAM role's trust policy and issue **temporary AWS credentials**. We do **not** store AWS access keys in GitHub Secrets or files.
-
----
-
-## 7. Step 4 - Create permissions policy and IAM deployment role
-
-### 4A. Create a customer-managed IAM policy
-
-1. In **IAM → Policies**, select **Create policy**.
-2. Choose the **JSON** editor.
-3. Open `iam/deployment-policy-lab.json` in VS Code and copy **the entire JSON** into the IAM policy editor.
-4. Review the JSON, continue, and name the policy `bongodev-github-iac-lab-policy`.
-5. Select **Create policy**.
-
-**Security explanation:** The permissions cover the CloudFormation operations, public Ubuntu AMI parameter lookup, and EC2/VPC resources needed in this lab. The EC2 create/delete actions use `Resource: "*"` for classroom simplicity, so this is **not a tightly scoped production IAM policy**. Use it only in an isolated sandbox AWS account, and delete it after the homework. For production, restrict actions to allowed resources/tags, use CloudFormation service roles, approvals, protected branches, and organization security policies.
-
-### 4B. Create a role GitHub Actions can assume
-
-1. In **IAM → Roles**, choose **Create role**.
-2. Select **Web identity** (the wizard may label it **Federated identity** depending on the console layout).
-3. Select the existing GitHub OIDC identity provider: `token.actions.githubusercontent.com`.
-4. Select audience `sts.amazonaws.com`.
-5. If AWS asks for GitHub organization/repository/branch fields, enter your GitHub owner, repository, and `main`. **We will explicitly review and replace the trust policy afterward.**
-6. Continue to the permissions screen, attach the policy `bongodev-github-iac-lab-policy`.
-7. Set role name `bongodev-github-iac-deploy-role`; create it.
-8. Open the new role, select **Trust relationships**, and choose **Edit trust policy**.
-9. Open `iam/trust-policy-new-repos-2026.json`. Replace these exact placeholders:
-
-   - `<AWS_ACCOUNT_ID>` → your **12-digit AWS account ID** (visible in the AWS console account menu).
-   - `<GITHUB_OWNER>` → your GitHub username/organization name.
-   - `<OWNER_ID>` → numeric ID from Step 2.
-   - `<REPO_NAME>` → `bongodev-cloudformation-github-actions`.
-   - `<REPO_ID>` → numeric ID from Step 2.
-
-10. Paste the completed JSON into **Edit trust policy**, verify the values, and **Save changes**.
-
-The critical trust condition will look **similar** to the following (fake example IDs):
-
-```json
-"Condition": {
-  "StringEquals": {
-    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-    "token.actions.githubusercontent.com:sub": "repo:student123@112233/bongodev-cloudformation-github-actions@778899:ref:refs/heads/main"
-  }
-}
-```
-
-The policy must also contain a `Federated` principal pointing to **your** AWS account's GitHub OIDC provider. Do not paste only the snippet above; use the complete JSON file.
-
-**If your repo uses the older non-ID subject:** Use `iam/trust-policy-legacy-repos.json` instead, replacing account, owner and repo values. **Do not open trust to all branches or all GitHub repositories with a wildcard.**
-
-### 4C. Copy the role ARN
-
-From the IAM role's **Summary**, copy the **Role ARN**, for example:
-
-```text
-arn:aws:iam::123456789012:role/bongodev-github-iac-deploy-role
-```
-
-This is a role identifier, **not an AWS access key**. Save it for the next step. Your AWS account number and role ARN should still be handled carefully when sharing publicly.
-
----
-
-## 8. Step 5 - Configure repository variables in GitHub
-
-1. Open your GitHub repository.
-2. Select **Settings → Secrets and variables → Actions**.
-3. Choose the **Variables** tab (not Secrets).
-4. Create these **repository variables**:
-
-| Name | Value |
-|---|---|
-| `AWS_ROLE_ARN` | Your IAM role ARN from Step 4C |
-| `AWS_REGION` | `us-west-2` (or the region you chose) |
-
-5. Double-check the spelling. `AWS_ROLE_ARN` and `AWS_REGION` must match the workflow's `${{ vars.NAME }}` references.
-
-**Why variables and not secrets?** These are configuration identifiers, not permanent credentials. OIDC provides short-lived credentials automatically at execution time. **Do not create `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` in this lab.**
-
----
-
-## 9. Step 6 - Push the downloaded project to GitHub
-
-### 6A. Extract and open the project
-
-Extract `task-IAC-with-CloudFormation.zip`. Open the **inner folder containing `README.md` and `cloudformation.yaml`** in VS Code and open a terminal in that folder. Make sure `.github/workflows/deploy.yml` is present.
-
-### 6B. Initialize Git and commit the files
-
-Run these commands from the project root:
-
-```bash
+gh auth status
 git init
 git branch -M main
 git add .
-git commit -m "Add IaC and GitHub Actions automation"
+git commit -m "Initial commit: CloudFormation and GitHub Actions IaC"
+gh repo create Homework-IAC-with-CloudFormation-GitHubActions --public --source=. --remote=origin --push
 ```
 
-If Git asks for a name and email, set them using `git config --global user.name "Your Name"` and `git config --global user.email "your-github-email"`, then retry the commit.
+`git init` starts version tracking. `git commit` saves a version. `gh repo create --push` creates the remote repository and uploads the code.
 
-### 6C. Connect Git to your GitHub repository
+![Step 1: GitHub repository](screenshots/step_1_create_an_empty_github_repo.png)
 
-Change `<GITHUB_OWNER>` to your username or organization:
+*Figure 1. The project repository on GitHub.*
+
+### Step 2 — Retrieve GitHub owner and repository IDs
+
+I retrieved the numeric identifiers used by the homework's OIDC trust policy:
 
 ```bash
-git remote add origin https://github.com/<GITHUB_OWNER>/bongodev-cloudformation-github-actions.git
-git push -u origin main
+gh api repos/kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions \
+  --jq '"\(.owner.login)@\(.owner.id)/\(.name)@\(.id)"'
 ```
 
-Your git client might open a browser to authenticate. Sign in to GitHub using the supported authentication prompt/Git Credential Manager or `gh auth login` first. Do **not** put your GitHub password in the terminal.
-
-**Checkpoint:** In GitHub's **Code** tab, you should see `README.md`, `cloudformation.yaml`, `iam/`, `docs/`, and `.github/workflows/deploy.yml` (open the `.github` directory if necessary).
-
-**Why does this trigger a deploy?** The workflow contains:
-
-```yaml
-on:
-  push:
-    branches: [main]
-    paths:
-      - cloudformation.yaml
-      - .github/workflows/deploy.yml
-  workflow_dispatch:
+```text
+kupiMZS@127465249/Homework-IAC-with-CloudFormation-GitHubActions@1474786232
 ```
 
-A push to `main` that adds/changes either of these files launches the pipeline. `workflow_dispatch` also permits a manual run. Changes only to the README usually will not trigger an automated deploy because of the `paths` filter.
+![Step 2: GitHub IDs](screenshots/step_2_find_your_github_owner_id_and_repo_id.png)
 
----
+*Figure 2. Verified GitHub owner and repository identifiers.*
 
-## 10. Step 7 - Watch GitHub Actions automatically deploy Ubuntu + Nginx
+### Step 3 — Configure the AWS OIDC identity provider
 
-1. In the GitHub repository, open **Actions**.
-2. Find the workflow **Deploy Ubuntu Nginx with CloudFormation**.
-3. Select the latest workflow run (triggered by your initial push).
-4. Open the job **Validate and deploy infrastructure**.
-5. Watch these steps:
+In **AWS IAM → Identity providers**, I configured:
 
-   - **Checkout repository:** downloads your YAML into the runner.
-   - **Configure temporary AWS credentials (OIDC):** assumes the trusted AWS role.
-   - **Confirm AWS identity:** displays the temporary caller identity.
-   - **Validate CloudFormation template:** checks template validity using AWS.
-   - **Create or update CloudFormation stack:** provisions the infrastructure.
-   - **Print website and infrastructure outputs:** lists stack outputs, including the website URL.
+| Setting | Value |
+|---|---|
+| Identity provider type | OpenID Connect |
+| URL | `https://token.actions.githubusercontent.com` |
+| Audience | `sts.amazonaws.com` |
 
-6. Wait for the workflow to complete with a green **success** status. Actual duration varies with AWS provisioning.
+This allows AWS to check identity tokens supplied by GitHub Actions.
 
-**Very important:** You should **not** manually click *Create stack* in AWS. This is the core assignment: **GitHub Actions does the deployment for you.**
+![Step 3: OIDC provider](screenshots/step_3_create_the_github_oicd_identity_provider_in_aws_iam.png)
 
-### What the workflow actually runs
+*Figure 3. IAM OIDC identity provider.*
 
-Open `.github/workflows/deploy.yml` and locate this command:
+### Step 4 — Create the deployment permissions policy
+
+I used the existing JSON policy file:
+
+```bash
+\cat iam/deployment-policy-lab.json
+```
+
+I created the customer-managed policy named `bongodev-github-iac-lab-policy`.
+
+It grants the lab's required CloudFormation actions, SSM AMI lookup, and EC2/VPC management. **This classroom policy is broader than a production policy should be.**
+
+![Step 4: IAM permissions policy](screenshots/step_4_create_a_customer_managed_iam_policy.png)
+
+*Figure 4. Deployment permissions policy in IAM.*
+
+### Step 5 — Create the IAM role and its trust relationship
+
+I created `bongodev-github-iac-deploy-role` using **Web identity** and attached the deployment policy.
+
+![Step 5A: Deployment role](screenshots/step_5_a_i_create_a_role_github_actions_can_assume.png)
+
+*Figure 5. The IAM role that GitHub Actions assumes.*
+
+In **Trust relationships**, I configured the GitHub identity expected by the README:
+
+```text
+repo:kupiMZS@127465249/Homework-IAC-with-CloudFormation-GitHubActions@1474786232:ref:refs/heads/main
+```
+
+The trust policy must also check the `sts.amazonaws.com` audience and use the AWS account's GitHub OIDC provider.
+
+![Step 5B: Trust policy](screenshots/step_5_b_update_trust_policy.png)
+
+*Figure 6. IAM trust relationship configuration.*
+
+**Remember:** The permissions policy asks **"What can the role do?"** The trust policy asks **"Who is allowed to use the role?"**
+
+### Step 6 — Set GitHub Actions variables
+
+The workflow needs the role ARN and AWS Region:
+
+```bash
+gh variable set AWS_ROLE_ARN \
+  --body "arn:aws:iam::888425713126:role/bongodev-github-iac-deploy-role"
+gh variable set AWS_REGION --body "ap-south-1"
+gh variable list
+```
+
+These are configuration values, not long-lived secret keys. OIDC supplies temporary credentials.
+
+![Step 6: Repository variables](screenshots/step_6_configure_github_action_variables_using_cli.png)
+
+*Figure 7. GitHub repository variables configured using CLI.*
+
+### Step 7 — Trigger the first deployment
+
+The first workflow attempt failed while AWS authentication was still being configured. After IAM and variables were ready, I reran it successfully. A separate manual run also succeeded.
+
+```bash
+gh run list --workflow deploy.yml
+gh run rerun 46050835188
+gh run watch 46050835188
+```
+
+The workflow performs these actions: checkout → OIDC login → confirm AWS identity → validate template → deploy stack → print outputs.
 
 ```bash
 aws cloudformation deploy \
@@ -354,18 +346,44 @@ aws cloudformation deploy \
   --no-fail-on-empty-changeset
 ```
 
-`deploy` creates a new stack on the first deployment. On a later push, it updates that stack when template changes exist. `--no-fail-on-empty-changeset` treats a no-op deployment as success.
+`--no-fail-on-empty-changeset` means a deployment with no template changes can still finish successfully.
 
-### Step 8 - Verify resources in AWS
+**Verified:** [First deployment, successful rerun](https://github.com/kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions/actions/runs/46050835188) · [Successful manual run](https://github.com/kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions/actions/runs/46060145864)
 
-1. Go to https://console.aws.amazon.com/cloudformation/.
-2. Select the **same AWS region** that you configured in GitHub (`AWS_REGION`).
-3. Open **Stacks** and find `bongodev-github-iac-dev`.
-4. Confirm the stack shows **`CREATE_COMPLETE`** after the first successful deployment.
-5. Open **Resources** and locate the VPC, subnet, security group and EC2 instance.
-6. Open the **Outputs** tab and copy **`WebsiteURL`**.
-7. Paste the site URL in a browser, for example `http://YOUR-PUBLIC-IP`.
-8. Confirm the following content appears:
+![Step 7: Initial GitHub Actions workflow](screenshots/step_7_trigger_the_first_successful_deployment.png)
+
+*Figure 8. Initial deployment workflow history, including the successful rerun.*
+
+### Step 8 — Verify the stack, website and EC2 instance
+
+CloudFormation created a VPC (`10.42.0.0/16`), public subnet (`10.42.1.0/24`), Internet Gateway, routes, security group allowing HTTP/80, and Ubuntu 24.04 `t3.micro` EC2 instance. The instance's UserData script installed Nginx.
+
+In the **CloudFormation console in Mumbai (`ap-south-1`)**, I verified `CREATE_COMPLETE`.
+
+![Step 8A: CloudFormation CREATE_COMPLETE](screenshots/step_8_a_check_cloud_formation.png)
+
+*Figure 9. CloudFormation stack in the CREATE_COMPLETE state.*
+
+I retrieved the stack outputs with:
+
+```bash
+aws cloudformation describe-stacks \
+  --stack-name bongodev-github-iac-dev \
+  --region ap-south-1 \
+  --query "Stacks[0].Outputs" \
+  --output table
+```
+
+| Output | Observed value |
+|---|---|
+| `WebsiteURL` | `http://3.109.58.219` |
+| `PublicIPAddress` | `3.109.58.219` |
+| `InstanceId` | `i-039ba9fbe8e65c090` |
+| `VpcId` | `vpc-00a8c7d0881c4050d` |
+
+**Note:** These are observed lab values. A public IP can change if AWS replaces or recreates the instance.
+
+The website successfully displayed the demo message:
 
 ```text
 Hello from bongoDev!
@@ -374,171 +392,158 @@ Ubuntu 24.04 LTS + Nginx + AWS CloudFormation
 Environment: dev
 ```
 
-9. In **EC2 → Instances**, confirm a running Ubuntu `t3.micro` and record its instance ID.
+![Step 8B: Live Nginx website](screenshots/step_8_b_retrieve_website_url.png)
 
-**No SSH or EC2 key pair is needed.** EC2 **User Data** installs Nginx via `apt-get` on the new Ubuntu instance. CloudFormation `CREATE_COMPLETE` can happen before User Data finishes; if the site is not immediately available, investigate and retry.
+*Figure 10. Browser evidence that the Nginx website worked.*
 
-### Step 9 - Demonstrate that a SECOND push triggers an UPDATE
+I also verified the running EC2 instance and its networking details:
 
-Your task is to prove that **a Git change updates the same infrastructure**.
+![Step 8C: EC2 instance](screenshots/step_8_c_check_ec2_instance.png)
 
-1. In `cloudformation.yaml`, find the EC2 instance's tag:
+*Figure 11. Ubuntu EC2 instance created by the stack.*
 
-   ```yaml
-   - Key: Course
-     Value: bongoDev-DevOps
-   ```
+**Important:** `CREATE_COMPLETE` only confirms that the CloudFormation resources were created; it does not guarantee the UserData startup script has finished. That is why I also checked the website in my browser.
 
-2. Change **only the tag value** to:
+### Step 9 — Push a tag change to update the same stack
 
-   ```yaml
-   - Key: Course
-     Value: bongoDev-DevOps-Homework-V2
-   ```
+I changed exactly one value in `cloudformation.yaml`:
 
-3. Save the file, then run:
+```diff
+-          Value: bongoDev-DevOps
++          Value: bongoDev-DevOps-Homework-V2
+```
 
-   ```bash
-   git add cloudformation.yaml
-   git commit -m "Update EC2 Course tag through IaC"
-   git push origin main
-   ```
+Then:
 
-4. Open **GitHub → Actions** and watch the *new* workflow run.
-5. In AWS CloudFormation, observe the stack updating, then reaching **`UPDATE_COMPLETE`**.
-6. In **EC2 → Instances → your instance → Tags**, confirm:
+```bash
+git diff cloudformation.yaml
+git add cloudformation.yaml
+git commit -m "Update EC2 Course tag through IaC"
+git push origin main
+```
 
-   `Course = bongoDev-DevOps-Homework-V2`
+The second commit was `7824b89d19f68dfbbe428ede473fce0a2e8dc10c`.
 
-7. Compare the before/after **Instance ID**. A tag-only update normally keeps the same EC2 instance.
+[View second Git commit](https://github.com/kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions/commit/7824b89d19f68dfbbe428ede473fce0a2e8dc10c)
 
-**Critical distinction:** Do not use editing the HTML inside EC2 User Data as the main update test. By default, the Ubuntu bootstrap script executes on the first launch only. Changing a User Data script in a template does **not** automatically rerun the website installation on an existing Ubuntu instance. For application changes in real projects, use a deployment mechanism such as an application pipeline, SSM automation, or instance replacement.
+![Step 9A: Second commit and push](screenshots/step_9_a_make_a_second_push_to_update_the_existing_stack.png)
 
-### Optional extra experiment: Manually rerun the pipeline
+*Figure 12. The tag edit, commit and Git push.*
 
-In **GitHub → Actions → Deploy Ubuntu Nginx with CloudFormation**, select **Run workflow** (on the `main` branch), then observe that the deployment can finish successfully even with **no template changes**.
+The change triggered a second automatic deployment: [successful GitHub Actions run #3](https://github.com/kupiMZS/Homework-IAC-with-CloudFormation-GitHubActions/actions/runs/46062643098). CloudFormation reached **`UPDATE_COMPLETE`**, as shown below.
 
----
+![Step 9B: CloudFormation UPDATE_COMPLETE](screenshots/step_9_b_verify_in_cloud_formation.png)
 
-## 11. Step 10 - Submit your evidence BEFORE deleting resources
+*Figure 13. The same CloudFormation stack after its successful update.*
 
-Complete the [student submission checklist](docs/student-submission-checklist.md). Submit:
+To verify the tag directly, use:
 
-1. Your GitHub repository URL and the commit URL for the **second push**.
-2. Screenshot of **successful GitHub Actions** runs (initial creation and second update).
-3. Screenshot of the **CloudFormation stack** (`CREATE_COMPLETE` / `UPDATE_COMPLETE`).
-4. Screenshot of the **Ubuntu EC2 instance and updated `Course` tag**.
-5. Screenshot of the live **Nginx website** showing `Hello from bongoDev!`.
-6. A short paragraph explaining **GitHub Actions vs CloudFormation** and why **OIDC** is preferred over long-lived AWS access keys.
-7. Confirmation that the stack was **deleted** after the evidence was captured.
+```bash
+aws ec2 describe-tags \
+  --region ap-south-1 \
+  --filters "Name=resource-id,Values=i-039ba9fbe8e65c090" \
+            "Name=key,Values=Course" \
+  --query "Tags[*].[Key,Value]" \
+  --output table
+```
 
-Do not submit access keys, credentials, private key files, or unnecessary personal/account details.
+Expected tag: `Course = bongoDev-DevOps-Homework-V2`. A separate screenshot of this tag would make the submission stronger.
 
 ---
 
-## 12. Step 11 - MANDATORY cleanup (avoid AWS charges)
+## 6. Answers to all seven homework questions
 
-**Do not leave the instance running after completing the lab.**
+### Q1. What is the difference between GitHub Actions and CloudFormation?
 
-1. Open **AWS CloudFormation → Stacks** in the same region used by the workflow.
-2. Select `bongodev-github-iac-dev`.
-3. Choose **Delete**, then confirm the deletion.
-4. Refresh **Events** and wait until the stack is removed or shows `DELETE_COMPLETE` in deleted stack history.
-5. Open **EC2 → Instances** and verify the lab EC2 instance is terminated. Confirm that the VPC and network resources created by the stack are no longer present. Investigate any `DELETE_FAILED` errors.
-6. In GitHub, **do not push the deployment YAML again** after cleanup, or the workflow may recreate the stack. If you still need to edit the repository, **disable the workflow** in the GitHub **Actions** tab first.
-7. After the course, delete the dedicated IAM role and classroom permissions policy when no longer needed. Do **not** delete a GitHub OIDC provider that another project in the account uses.
+**GitHub Actions runs the steps. CloudFormation creates the infrastructure.** For example, GitHub Actions executes `aws cloudformation deploy`, and CloudFormation uses the YAML template to create the EC2 instance and VPC.
 
-You can also delete the stack with AWS CLI using *your own authorized local AWS credentials*:
+### Q2. Why can a Git push deploy without logging into the AWS Console?
+
+The workflow watches `cloudformation.yaml` and `deploy.yml` on `main`. When I push a change to either watched file, GitHub Actions starts, authenticates to AWS through OIDC, and runs the AWS CLI commands automatically.
+
+### Q3. What is OIDC, and why is it safer than access keys?
+
+**OIDC** lets GitHub prove its identity with a signed, short-lived token. AWS checks it and allows the matching workflow to assume an IAM role, giving it temporary credentials. I do not need to store permanent AWS access keys in the repository. **Analogy:** A visitor pass that expires is safer than leaving a permanent key online.
+
+### Q4. Why does the second push update the old stack?
+
+The workflow always uses the **same stack name**, `bongodev-github-iac-dev`. CloudFormation recognizes that the stack exists, compares the new template with the deployed resources, and applies the change rather than starting a separate stack.
+
+### Q5. Does `CREATE_COMPLETE` guarantee Nginx is ready?
+
+**No.** CloudFormation can finish creating an EC2 instance while its UserData startup script is still installing Nginx. I need to open the website separately to confirm the web server is working.
+
+### Q6. Why update an EC2 tag instead of the website HTML?
+
+A tag is simple metadata that CloudFormation can normally update without replacing an instance. The webpage is written by UserData, which normally runs only at first boot, so changing the HTML in UserData does not automatically update the website on an existing server.
+
+### Q7. What should happen after the assignment is complete?
+
+I should capture the required proof, **disable automatic deployment**, delete the CloudFormation stack, and verify the lab resources are removed. This avoids unnecessary charges for EC2, storage, and public IPv4 usage.
+
+---
+
+## 7. Results and evidence checklist
+
+| Requirement | Evidence | Status |
+|---|---|---|
+| GitHub repo created | Figure 1 | Confirmed |
+| Owner and repository IDs identified | Figure 2 | Confirmed |
+| OIDC provider and IAM role configured | Figures 3–6; successful OIDC authentication | Confirmed operationally |
+| Repository variables configured | Figure 7 | Confirmed |
+| First automated deployment successful | Run #1 rerun; Figure 8 | Confirmed |
+| CloudFormation `CREATE_COMPLETE` | Figure 9 | Confirmed |
+| Nginx website loads | Figure 10 | Confirmed in screenshot |
+| Ubuntu EC2 running | Figure 11 | Confirmed in screenshot |
+| Second push committed | Figure 12; commit `7824b89` | Confirmed |
+| GitHub Actions second run successful | Run #3 | Confirmed |
+| CloudFormation `UPDATE_COMPLETE` | Figure 13 | Confirmed in screenshot |
+| Updated `Course` tag shown in EC2 | Additional screenshot recommended | Not yet evidenced separately |
+| Stack deleted and resources removed | Cleanup screenshot required | Not yet evidenced |
+
+**Optional evidence improvements:** Add a clean screenshot of the successful second GitHub Actions run and the EC2 `Course` tag. Keep the `UPDATE_COMPLETE` screenshot and website screenshot as they are.
+
+---
+
+## 8. Cleanup: avoid AWS charges
+
+> Run these commands **only after** saving the required screenshots. The evidence supplied so far does not establish that cleanup has been completed.
+
+First, disable the workflow so future pushes cannot recreate resources:
+
+```bash
+gh workflow disable deploy.yml
+```
+
+Then delete **only the homework stack** in Mumbai:
 
 ```bash
 aws cloudformation delete-stack \
   --stack-name bongodev-github-iac-dev \
-  --region us-west-2
+  --region ap-south-1
 
 aws cloudformation wait stack-delete-complete \
   --stack-name bongodev-github-iac-dev \
-  --region us-west-2
+  --region ap-south-1
 ```
 
-**Note:** The `GitHub Actions` role in this lab is intended for deployment; it does **not** need stack deletion permission. Use your console user's permissions for cleanup.
+Check CloudFormation and EC2 to confirm the stack-managed resources were removed. Investigate any `DELETE_FAILED` event. This stack is separate from my earlier EC2 projects.
 
 ---
 
-## 13. Troubleshooting (read the relevant symptom)
+## 9. What I learned
 
-### Error: `Not authorized to perform sts:AssumeRoleWithWebIdentity`
+I learned that infrastructure can be managed like software: edit code, create a commit, push it, and let an automated workflow apply the change. GitHub Actions controls **when the work runs**, OIDC and IAM control **whether it may access AWS**, and CloudFormation controls **what infrastructure is created or updated**. Testing both creation and update showed how Infrastructure as Code makes deployments repeatable.
 
-- First check **IAM → Role → Trust relationships**.
-- Verify `aud` is `sts.amazonaws.com`.
-- Verify AWS account ID, GitHub username, repo name, **owner ID**, **repo ID**, and `main` branch in `sub`.
-- **GitHub repositories created after July 15, 2026 use an immutable OIDC subject** with both numeric IDs (unless configured otherwise). Using the old name-only subject causes a mismatch.
-- Verify the IAM OIDC provider exists and `AWS_ROLE_ARN` points to the correct IAM role.
-- If you changed your repository name after setting up the trust policy, update the policy accordingly.
-
-### Error: `AccessDenied` for `ec2:*`, `cloudformation:*`, or `ssm:*`
-
-- Confirm `bongodev-github-iac-lab-policy` is attached to the **role** used by GitHub Actions.
-- Review the exact denied action and resource in the Actions logs / CloudFormation **Events** tab.
-- Check for organization Service Control Policies (SCPs), permission boundaries, region restrictions, or quotas: attaching a role policy cannot override them.
-- Do not solve this by granting `AdministratorAccess` to GitHub Actions.
-
-### Error: `AWS_ROLE_ARN` or AWS region missing / invalid
-
-- In GitHub **Settings → Secrets and variables → Actions → Variables**, make sure repository variables exist with *exact* names: `AWS_ROLE_ARN` and `AWS_REGION`.
-- Use a valid IAM role ARN, e.g. `arn:aws:iam::123456789012:role/bongodev-github-iac-deploy-role`.
-- Make sure the region supports the chosen EC2 instance type (`t3.micro`).
-
-### Workflow never starts
-
-- Verify file path is exactly **`.github/workflows/deploy.yml`**, inside the repo's `main` branch.
-- Check the repository **Actions** setting allows workflows and the workflow is enabled.
-- The default workflow responds only to `main` pushes changing the template/workflow. A README-only change **does not** trigger it.
-- Use **Actions → workflow → Run workflow** to perform a manual run after the file is on `main`.
-
-### Error: CloudFormation stack reaches `ROLLBACK_COMPLETE`
-
-- In AWS CloudFormation, inspect **Events** for the *first failing resource and error* (e.g. instance capacity, blocked AMI, insufficient EC2 permissions, restricted region, instance limits).
-- Fix the underlying issue, then delete the failed `ROLLBACK_COMPLETE` stack using your authorized console identity, and rerun the workflow.
-
-### Website is blank / `ERR_CONNECTION_TIMED_OUT` / site not yet available
-
-- Open the **HTTP** URL from stack Outputs, not HTTPS.
-- Ensure the stack's EC2 instance is `Running`, passed EC2 status checks, and has a public IPv4 address.
-- Confirm security group inbound **TCP port 80** from `0.0.0.0/0` for this lab.
-- Confirm public subnet routing to the Internet Gateway.
-- EC2 User Data needs time to run `apt-get` and install Nginx. `CREATE_COMPLETE` is not a guarantee of Nginx readiness.
-- If permitted to use AWS Systems Manager or another authorized diagnostic channel, check `/var/log/cloud-init-output.log` or `/var/log/bongodev-bootstrap.log`. No SSH ingress is configured in this lab.
-
-### Error: `No updates are to be performed`
-
-- The provided workflow uses `--no-fail-on-empty-changeset` and normally treats no changes as success.
-- To demonstrate an actual update, modify the **EC2 Course tag value** and push the YAML again.
+**Final takeaway:** *GitHub Actions is the automation worker; CloudFormation is the AWS infrastructure builder.*
 
 ---
 
-## 14. Questions to answer in your homework
+## References
 
-1. What is the difference between **GitHub Actions** and **AWS CloudFormation**?
-2. Why can a `git push` deploy infrastructure without anyone logging into the AWS console?
-3. What does **OIDC** do, and why is it safer than committing AWS access keys?
-4. On a second push, why is the existing stack **updated** instead of creating a new one?
-5. Is **CloudFormation stack creation complete** always the same as **Nginx ready**? Why not?
-6. Why does this homework update the **EC2 tag** instead of changing the webpage HTML?
-7. What should happen to AWS resources when you have finished the assignment?
-
-**Definition to remember:** *IaC = describe the desired infrastructure as code; GitHub Actions = run the deployment automation; CloudFormation = reconcile AWS resources to that template.*
-
----
-
-## 15. Official references (recommended reading)
-
-- GitHub Docs - [Configuring OIDC in AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
-- GitHub Docs - [Immutable subject claims for new repositories](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims)
-- AWS-maintained action - [aws-actions/configure-aws-credentials](https://github.com/aws-actions/configure-aws-credentials)
-- AWS - [CloudFormation deploy CLI reference](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy/index.html)
-- Ubuntu / Canonical - [CloudFormation templates with the latest Ubuntu AMI](https://ubuntu.com/aws/docs/aws-how-to/instances/build-cloudformation-templates/)
-- AWS - [EC2 instance user data](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)
-
----
-
-**bongoDev - Learn. Practice. Prove you're ready.**
+- [Assignment README](README.md)
+- [GitHub Actions workflow](.github/workflows/deploy.yml)
+- [CloudFormation template](cloudformation.yaml)
+- [Deployment IAM policy](iam/deployment-policy-lab.json)
+- [GitHub: Configuring OIDC in AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)
+- [AWS CLI: CloudFormation deploy](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/deploy/index.html)
