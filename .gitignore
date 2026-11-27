@@ -1,0 +1,27 @@
+
+# Credentials and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node.js
+node_modules/
+
+# Terraform (if used)
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# System and temporary files
+.DS_Store
+*.log
+
